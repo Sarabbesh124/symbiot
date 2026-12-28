@@ -1,0 +1,57 @@
+# TEMPLATE ONLY: applying a paid Blueprint creates billable services.
+# Review plans and enter operator secrets in Render before deploying.
+services:
+  - type: web
+    name: symbiot-api
+    runtime: docker
+    plan: starter
+    numInstances: 1
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    preDeployCommand: python -m alembic upgrade head
+    envVars:
+      - key: SYMBIOT_ENVIRONMENT
+        value: production
+      - key: SYMBIOT_STORAGE_MODE
+        value: cloud
+      - key: SYMBIOT_SESSION_SECRET
+        generateValue: true
+      - key: SYMBIOT_ENCRYPTION_KEY
+        sync: false
+      - key: SYMBIOT_CLOUD_DATABASE_URL
+        sync: false
+      - key: SYMBIOT_FRONTEND_URL
+        sync: false
+      - key: SYMBIOT_PUBLIC_API_URL
+        sync: false
+      - key: SYMBIOT_ALLOWED_ORIGINS
+        sync: false
+      - key: SYMBIOT_OIDC_ISSUER
+        sync: false
+      - key: SYMBIOT_OIDC_METADATA_URL
+        sync: false
+      - key: SYMBIOT_OIDC_CLIENT_ID
+        sync: false
+      - key: SYMBIOT_OIDC_CLIENT_SECRET
+        sync: false
+      - key: SYMBIOT_MQTT_HOST
+        sync: false
+      - key: SYMBIOT_MQTT_USERNAME
+        sync: false
+      - key: SYMBIOT_MQTT_PASSWORD
+        sync: false
+      - key: SYMBIOT_HIVEMQ_PLAN
+        value: starter
+      - key: SYMBIOT_HIVEMQ_API_URL
+        sync: false
+      - key: SYMBIOT_HIVEMQ_ORG_ID
+        sync: false
+      - key: SYMBIOT_HIVEMQ_CLUSTER_ID
+        sync: false
+      - key: SYMBIOT_HIVEMQ_API_TOKEN
+        sync: false
+      - key: SYMBIOT_BROKER_ROOT_CA_FILE
+        value: /etc/secrets/broker-root.pem
+      - key: SYMBIOT_API_ROOT_CA_FILE
+        value: /etc/secrets/api-root.pem
