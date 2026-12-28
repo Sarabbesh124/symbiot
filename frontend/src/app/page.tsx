@@ -8,6 +8,7 @@ import {
   type FormEvent,
 } from "react";
 import Link from "next/link";
+import GridMendDashboard from "./gridmend-dashboard";
 
 type Value = boolean | number | string;
 type Channel = {
@@ -159,17 +160,20 @@ function OutputControl({
 
 export default function Home() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [deviceError, setDeviceError] = useState("");
   const [detail, setDetail] = useState<Detail | null>(null);
   const [connection, setConnection] = useState("Connecting");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [session, setSession] = useState<{ user: { name: string } | null; login_available: boolean; csrf?: string } | null>(null);
 
   const [name, setName] = useState("");
   const [customId, setCustomId] = useState("");
   const [board, setBoard] = useState("ESP32");
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  const csrfRef = useRef("");
   const busyRef = useRef(false);
   const selectedRef = useRef<string | null>(null);
 
@@ -177,6 +181,7 @@ export default function Home() {
     async (path: string, options: RequestInit = {}) => {
       const headers = new Headers(options.headers);
       if (options.body) headers.set("Content-Type", "application/json");
+      if (options.method && options.method !== "GET") headers.set("X-CSRF-Token", csrfRef.current);
       const response = await fetch(`${api}${path}`, {
         ...options,
         headers,
@@ -196,10 +201,33 @@ export default function Home() {
     [],
   );
 
+  useEffect(() => {
+    const abort = new AbortController();
+    void request("/auth/session", { signal: abort.signal }).then((value) => {
+      if (!abort.signal.aborted) {
+        csrfRef.current = value.csrf ?? "";
+        setSession(value);
+      }
+    }).catch((cause) => {
+      if (!abort.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+    });
+    return () => abort.abort();
+  }, [request]);
   const refresh = useCallback(
     async (signal?: AbortSignal) => {
-      const value: Snapshot = await request("/api/devices", { signal });
-      if (!signal?.aborted) setSnapshot(value);
+      try {
+        const value: Snapshot = await request("/api/devices", { signal });
+        if (!signal?.aborted) {
+          setSnapshot(value);
+          setDeviceError("");
+        }
+      } catch (cause) {
+        if (!signal?.aborted) {
+          const message = cause instanceof Error ? cause.message : String(cause);
+          setDeviceError(`Could not load devices: ${message}. Check that the backend is running and try again.`);
+        }
+        throw cause;
+      }
     },
     [request],
   );
@@ -228,11 +256,8 @@ export default function Home() {
       refreshing = true;
       try {
         await refresh(abort.signal);
-        if (!abort.signal.aborted) setError("");
-      } catch (cause) {
-        if (!abort.signal.aborted) {
-          setError(cause instanceof Error ? cause.message : String(cause));
-        }
+      } catch {
+        // refresh reports device errors in the device section.
       } finally {
         refreshing = false;
       }
@@ -427,6 +452,7 @@ export default function Home() {
           </nav>
         </div>
         <div className="status-strip">
+          {session?.user ? <span className="pill">{session.user.name}</span> : session?.login_available ? <a className="nav-link" href={`${api}/auth/login`}>Sign in</a> : session ? <span className="pill">Sign-in unavailable</span> : null}
           <span
             className={
               connection === "Live"
@@ -467,6 +493,8 @@ export default function Home() {
           {notice}
         </p>
       )}
+
+      {(snapshot || !deviceError) && <GridMendDashboard devices={snapshot?.devices ?? null} />}
 
       <section className="card">
         <div className="card-head">
@@ -579,9 +607,18 @@ export default function Home() {
           </button>
         </div>
 
-        {!snapshot ? (
+        {deviceError && (
+          <div className="banner banner-error" role="alert">
+            <p>{deviceError}{snapshot && " Showing the last loaded devices; their status may be out of date."}</p>
+            <button type="button" className="btn-secondary" onClick={() => {
+              setDeviceError("");
+              void refresh().catch(() => {});
+            }}>Retry</button>
+          </div>
+        )}
+        {!snapshot && !deviceError ? (
           <p className="muted">Loading devices…</p>
-        ) : snapshot.devices.length === 0 ? (
+        ) : !snapshot ? null : snapshot.devices.length === 0 ? (
           <p className="muted">
             No ESP devices connected yet. Flash{" "}
             <code>firmware/esp32/esp32.ino</code> with prefix{" "}
@@ -814,3 +851,5 @@ export default function Home() {
     </main>
   );
 }
+
+
