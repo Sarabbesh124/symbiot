@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sqlite3
+import ssl
 import sys
 import tempfile
 import time
@@ -111,13 +112,18 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()
 
+    def claim_fixture(self, device):
+        # Test-only access to synthetic material keeps claim/telemetry tests
+        # independent of the deliberately disabled HTTP delivery endpoint.
+        row = self.call(self.store.credential_rows, device["id"])[0]
+        token = self.app.state.provisioning.vault.open(row["secret_cipher"])["claim_token"]
+        response = self.client.post("/api/device/claim", json={"device_id": device["id"], "token": token})
+        self.assertEqual(response.status_code, 200)
+        return {"claim_token": token}
+
     def setup_device(self):
         device = self.create()
-        response = self.post(f"/api/devices/{device['id']}/setup")
-        self.assertEqual(response.status_code, 200, response.text)
-        setup = response.json()
-        response = self.client.post("/api/device/claim", json={"device_id": device["id"], "token": setup["claim_token"]})
-        self.assertEqual(response.status_code, 200)
+        setup = self.claim_fixture(device)
         self.manifest(device)
         return device, setup
 
@@ -229,11 +235,8 @@ class PlatformTests(unittest.TestCase):
         self.assertNotIn("secret_cipher", json.dumps(listing))
         self.assertNotIn("mqtt_password", json.dumps(listing))
 
-    def test_setup_is_one_time_and_claim_does_not_change_owner(self):
+    def test_claim_retry_does_not_change_owner(self):
         device, setup = self.setup_device()
-        self.assertEqual(self.post(f"/api/devices/{device['id']}/setup").status_code, 409)
-        row = self.call(self.store.credential_rows, device["id"])[0]
-        self.assertIsNone(row["secret_cipher"])
         self.assertEqual(self.call(self.store.device, device["id"])["owner"], self.owner)
         bad = self.client.post("/api/device/claim", json={"device_id": device["id"], "token": "x" * 43})
         self.assertEqual(bad.status_code, 401)
@@ -242,6 +245,28 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(good.status_code, 200)
         self.telemetry(device)
         self.assertEqual(self.client.post("/api/device/claim", json={"device_id": device["id"], "token": setup["claim_token"]}).status_code, 401)
+
+    def test_setup_fails_closed_without_consuming_material(self):
+        self.settings.mqtt_port = 9883
+        self.settings.mqtt_topic_prefix = "factory_lab-1"
+        device = self.create()
+        before = self.call(self.store.credential_rows, device["id"])[0]
+        with patch.object(self.app.state.provisioning.vault, "open", side_effect=AssertionError("setup must not decrypt material")):
+            for _ in range(2):
+                response = self.post(f"/api/devices/{device['id']}/setup")
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json(), {"detail": "Device setup is unavailable: no trusted device-delivery channel is configured"})
+                self.assertEqual(response.headers["cache-control"], "no-store")
+        after = self.call(self.store.credential_rows, device["id"])[0]
+        for key in ("secret_cipher", "claim_hash", "claim_expires", "revealed", "state"):
+            self.assertTrue(before[key] == after[key], f"{key} changed")
+        listing = self.client.get("/api/devices").json()
+        self.assertEqual(listing["mqtt_port"], 9883)
+        self.assertEqual(listing["mqtt_topic_prefix"], "factory_lab-1")
+        self.assertEqual(listing["devices"][0]["id"], device["id"])
+        self.assertEqual(self.client.post(f"/api/devices/{device['id']}/setup").status_code, 403)
+        self.client.cookies.clear()
+        self.assertEqual(self.client.post(f"/api/devices/{device['id']}/setup", headers=self.headers).status_code, 401)
 
     def test_cross_user_device_apis_and_setup_are_isolated(self):
         device = self.create()
@@ -323,8 +348,7 @@ class PlatformTests(unittest.TestCase):
         device = self.create()
         self.telemetry(device)
         self.assertEqual(self.call(self.store.history, self.owner, device["id"], 10), [])
-        setup = self.post(f"/api/devices/{device['id']}/setup").json()
-        self.client.post("/api/device/claim", json={"device_id": device["id"], "token": setup["claim_token"]})
+        self.claim_fixture(device)
         self.manifest(device)
         for payload, retained in [(b"invalid", False), (json.dumps({"device_id": "wrong", "ts": int(time.time()), "data": {"v0": 1}}).encode(), False), (json.dumps({"device_id": device["id"], "ts": 1, "data": {"v0": 1}}).encode(), False), (json.dumps({"device_id": device["id"], "ts": int(time.time()), "data": {"v0": True}}).encode(), False), (json.dumps({"device_id": device["id"], "ts": int(time.time()), "data": {"v0": 1}}).encode(), True)]:
             self.call(self.app.state.bridge.handle, f"symbiot/{device['id']}/telemetry", payload, retained)
@@ -417,8 +441,7 @@ class PlatformTests(unittest.TestCase):
 
     def test_manifest_required_before_readings_and_no_values_generated(self):
         device = self.create()
-        setup = self.post(f"/api/devices/{device['id']}/setup").json()
-        self.client.post("/api/device/claim", json={"device_id": device["id"], "token": setup["claim_token"]})
+        self.claim_fixture(device)
         self.telemetry(device)
         self.assertIsNone(self.call(self.store.device, device["id"])["telemetry"])
         self.manifest(device, {})
@@ -552,6 +575,40 @@ class BrokerContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("#", json.dumps(permissions)); self.assertNotIn("+", json.dumps(permissions))
         await admin.close()
 
+    async def test_acl_uses_configured_nondefault_topic_prefix(self):
+        permissions, roles = [], []
+        def transport(request):
+            path = request.url.path
+            if request.method == "POST" and path.endswith("/mqtt/roles"):
+                return httpx.Response(200, json={"roleInfo": {"id": "7"}})
+            if request.method == "POST" and path.endswith("/mqtt/permissions"):
+                permission = json.loads(request.content)["permission"]
+                permission["id"] = str(len(permissions) + 1)
+                permissions.append(permission)
+                return httpx.Response(200, json={"permissionInfo": permission})
+            if path.endswith("/roles/7/attach"):
+                roles.append({"roleId": "7"})
+            if request.method == "GET" and "/user/" in path:
+                return httpx.Response(200, json={"roleRefs": roles})
+            if request.method == "GET" and path.endswith("/roles/7/permissions"):
+                return httpx.Response(200, json={"permissions": [{"permissionInfo": item} for item in permissions]})
+            return httpx.Response(200, json={})
+        config = Settings(_env_file=None, mqtt_topic_prefix="factory_lab-1", hivemq_api_url="https://api.example", hivemq_org_id="abc123", hivemq_cluster_id=str(uuid.uuid4()), hivemq_api_token="test-only", hivemq_plan="starter")
+        admin = HiveMQAdmin(config, httpx.MockTransport(transport))
+        try:
+            await admin.provision("esp32_abc", "esp32_abc_v1", "test-only", {}, AsyncMock())
+            self.assertEqual({item["topic"] for item in permissions}, {
+                "factory_lab-1/esp32_abc/telemetry", "factory_lab-1/esp32_abc/cmd", "factory_lab-1/esp32_abc/status",
+            })
+            self.assertTrue(all("#" not in item["topic"] and "+" not in item["topic"] for item in permissions))
+        finally:
+            await admin.close()
+
+    async def test_topic_prefix_rejects_mqtt_wildcards(self):
+        for prefix in ("factory/#", "factory+", "factory/device"):
+            with self.subTest(prefix=prefix), self.assertRaises(ValueError):
+                Settings(_env_file=None, mqtt_topic_prefix=prefix)
+
     async def test_unconfigured_management_never_uses_shared_credentials(self):
         admin = HiveMQAdmin(Settings(_env_file=None))
         with self.assertRaises(BrokerError): await admin.request("POST", "/mqtt/credentials")
@@ -618,9 +675,30 @@ class ReconnectTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(subscriptions), 4)
             self.assertEqual(calls[0]["port"], 8883)
             self.assertTrue(calls[0]["tls_context"].check_hostname)
-            self.assertFalse(calls[0]["tls_context"].verify_mode == 0)
+            self.assertEqual(calls[0]["tls_context"].verify_mode, ssl.CERT_REQUIRED)
+            self.assertEqual(calls[0]["tls_context"].minimum_version, ssl.TLSVersion.TLSv1_2)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+class MqttTransportSettingsTests(unittest.TestCase):
+    def test_production_rejects_disabled_tls_even_without_broker(self):
+        settings = dict(_env_file=None, environment="production", storage_mode="cloud",
+            cloud_database_url="postgresql+psycopg://test:test@example.test/db?sslmode=verify-full",
+            frontend_url="https://app.example.test", public_api_url="https://api.example.test",
+            session_secret="test-" + "x" * 40, encryption_key=Fernet.generate_key().decode())
+        self.assertTrue(Settings(**settings, mqtt_use_tls=True).mqtt_use_tls)
+        with self.assertRaisesRegex(ValueError, "Production MQTT requires TLS"):
+            Settings(**settings, mqtt_use_tls=False)
+
+    def test_plaintext_requires_loopback_development_open_mode(self):
+        local = Settings(_env_file=None, environment="development", open_test_mode=True,
+            bind_host="127.0.0.1", mqtt_host="broker.hivemq.com", mqtt_use_tls=False)
+        self.assertFalse(local.mqtt_use_tls)
+        with self.assertRaisesRegex(ValueError, "local open test mode"):
+            Settings(_env_file=None, environment="development", open_test_mode=False, mqtt_use_tls=False)
+        with self.assertRaisesRegex(ValueError, "local development listener"):
+            Settings(_env_file=None, environment="development", open_test_mode=True, bind_host="0.0.0.0", mqtt_use_tls=False)
 
 
 class OpenTestModeTests(unittest.TestCase):
@@ -654,7 +732,7 @@ class OpenTestModeTests(unittest.TestCase):
         self.client.__exit__(None, None, None)
         self.temp.cleanup()
 
-    def test_open_test_mode_auto_registers_and_controls_esp_led(self):
+    def test_open_test_mode_auto_registers_but_blocks_commands(self):
         session = self.client.get("/auth/session").json()
         self.assertTrue(session["open_test_mode"])
         self.assertIsNotNone(session["user"])
@@ -694,19 +772,103 @@ class OpenTestModeTests(unittest.TestCase):
             headers={"origin": ORIGIN},
             json={"target": "led", "state": True, "request_id": request_id},
         )
-        self.assertEqual(cmd_res.status_code, 202, cmd_res.text)
-        self.assertEqual(cmd_res.json()["status"], "published")
-        self.assertEqual(bridge.client.publish.call_args.args[0], "symbiot-test123/esp32-desk-1/cmd")
+        self.assertEqual(cmd_res.status_code, 403, cmd_res.text)
+        bridge.client.publish.assert_not_awaited()
 
         telemetry = {"device_id": "esp32-desk-1", "ts": 0, "data": {"led": True, "rssi": -55}, "ack": {"command_id": request_id, "target": "led", "state": True, "result": "applied"}}
         self.call(bridge.handle, "symbiot-test123/esp32-desk-1/telemetry", json.dumps(telemetry).encode())
         detail = self.client.get("/api/devices/esp32-desk-1").json()
-        self.assertEqual(detail["commands"][0]["status"], "acknowledged")
+        self.assertEqual(detail["commands"], [])
         self.assertIs(detail["device"]["telemetry"]["data"]["led"], True)
 
         del_res = self.client.delete("/api/devices/esp32-desk-1", headers={"origin": ORIGIN})
         self.assertEqual(del_res.status_code, 200)
         self.assertEqual(self.client.get("/api/devices").json()["devices"], [])
+
+    def test_checked_in_firmware_manifest_and_readings_reach_api_and_websocket(self):
+        bridge = self.app.state.bridge
+        bridge.connected = True
+        topic = "symbiot-test123/esp32-device-1/telemetry"
+        manifest = {"device_id": "esp32-device-1", "ts": 0, "capabilities": {
+            "board": "ESP32", "firmware": "2.1.0-universal",
+            "specifications": {"cores": 2, "flash_bytes": 4194304, "sdk": "test"},
+            "channels": {
+                "rssi": {"label": "Wi-Fi Signal", "direction": "input", "type": "integer", "unit": "dBm"},
+                "uptime_s": {"label": "Uptime", "direction": "input", "type": "integer", "unit": "s"},
+            },
+        }}
+        with self.client.websocket_connect("/ws", headers={"origin": ORIGIN}) as ws:
+            self.assertEqual(ws.receive_json()["type"], "ready")
+            self.call(bridge.handle, topic, json.dumps(manifest).encode())
+            self.assertEqual(ws.receive_json()["type"], "device_updated")
+            self.assertEqual(ws.receive_json()["type"], "capabilities")
+            packet = {"device_id": "esp32-device-1", "ts": 0, "data": {"rssi": -55, "uptime_s": 10}}
+            self.call(bridge.handle, topic, json.dumps(packet).encode())
+            self.assertEqual(ws.receive_json()["payload"]["data"], packet["data"])
+            row = self.client.get("/api/devices/esp32-device-1").json()["device"]
+            self.assertEqual(row["telemetry"]["data"], packet["data"])
+            self.assertEqual(row["status"], "online")
+            self.assertNotIn("port1_relay_feedback", row["capabilities"]["channels"])
+            invalid = {**packet, "data": {"rssi": "not an integer"}}
+            self.call(bridge.handle, topic, json.dumps(invalid).encode())
+            self.assertEqual(self.client.get("/api/devices/esp32-device-1").json()["device"]["telemetry"]["data"], packet["data"])
+            self.call(bridge.handle, "symbiot-test123/esp32-device-1/status", b"offline", True)
+            self.assertEqual(ws.receive_json()["payload"], "offline")
+            self.assertEqual(self.client.get("/api/devices/esp32-device-1").json()["device"]["status"], "offline")
+
+    def test_invalid_manifest_does_not_auto_register(self):
+        packet = {"device_id": "wrong-id", "ts": 0, "capabilities": {"board": "ESP32", "firmware": "test", "channels": {}}}
+        self.call(self.app.state.bridge.handle, "symbiot-test123/esp32-device-1/telemetry", json.dumps(packet).encode())
+        self.assertEqual(self.client.get("/api/devices").json()["devices"], [])
+
+    def test_null_and_list_capabilities_do_not_register_or_abort_bridge(self):
+        topic = "symbiot-test123/esp32-device-1/telemetry"
+        for malformed in (None, [], ["not a manifest"]):
+            with self.subTest(capabilities=malformed):
+                packet = {"device_id": "esp32-device-1", "ts": 0, "capabilities": malformed}
+                self.call(self.app.state.bridge.handle, topic, json.dumps(packet).encode())
+                self.assertEqual(self.client.get("/api/devices").json()["devices"], [])
+        manifest = {"device_id": "esp32-device-1", "ts": 0, "capabilities": {
+            "board": "ESP32", "firmware": "test", "channels": {},
+        }}
+        self.call(self.app.state.bridge.handle, topic, json.dumps(manifest).encode())
+        self.assertEqual(self.client.get("/api/devices").json()["devices"][0]["id"], "esp32-device-1")
+
+    def test_late_backend_requires_device_reconnect_if_manifest_not_stored(self):
+        bridge = self.app.state.bridge
+        bridge.connected = True
+        base = "symbiot-test123/esp32-device-1"
+        packet = {"device_id": "esp32-device-1", "ts": 0, "data": {"rssi": -55}}
+        # A retained online message and periodic data cannot invent a manifest.
+        self.call(bridge.handle, f"{base}/status", b"online", True)
+        self.call(bridge.handle, f"{base}/telemetry", json.dumps(packet).encode())
+        self.assertEqual(self.client.get("/api/devices").json()["devices"], [])
+        # The live online message and non-retained manifest arrive on reconnect.
+        self.call(bridge.handle, f"{base}/status", b"online", False)
+        self.call(bridge.handle, f"{base}/telemetry", json.dumps(packet).encode())
+        row = self.client.get("/api/devices/esp32-device-1").json()["device"]
+        self.assertIsNone(row["capabilities"])
+        self.assertIsNone(row["telemetry"])
+        manifest = {"device_id": "esp32-device-1", "ts": 0, "capabilities": {
+            "board": "ESP32", "firmware": "2.1.0-universal", "channels": {
+                "rssi": {"label": "Wi-Fi Signal", "direction": "input", "type": "integer", "unit": "dBm"},
+            },
+        }}
+        self.call(bridge.handle, f"{base}/telemetry", json.dumps(manifest).encode())
+        self.call(bridge.handle, f"{base}/telemetry", json.dumps(packet).encode())
+        row = self.client.get("/api/devices/esp32-device-1").json()["device"]
+        self.assertEqual(list(row["capabilities"]["channels"]), ["rssi"])
+        self.assertEqual(row["telemetry"]["data"], {"rssi": -55})
+
+    def test_plaintext_and_open_mode_are_limited_to_local_development(self):
+        with self.assertRaises(ValueError):
+            Settings(_env_file=None, mqtt_host="broker.hivemq.com", mqtt_use_tls=False)
+        with self.assertRaises(ValueError):
+            Settings(_env_file=None, mqtt_host="BROKER.HIVEMQ.COM.", mqtt_use_tls=True, mqtt_username="test", mqtt_password="test")
+        with self.assertRaises(ValueError):
+            Settings(_env_file=None, open_test_mode=True, bind_host="0.0.0.0")
+        with self.assertRaises(ValueError):
+            Settings(_env_file=None, open_test_mode=True, mqtt_host="broker.hivemq.com", mqtt_use_tls=False, mqtt_username="test", mqtt_password="test")
 
 
 if __name__ == "__main__": unittest.main()

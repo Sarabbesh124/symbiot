@@ -69,14 +69,14 @@ are deterministic per device/version so cleanup can discover resources after
 an ambiguous network response. Initial create checks management/read/search
 capabilities; mutation privileges are verified through actual API operations.
 
-The authenticated owner downloads setup exactly once with a CSRF-protected POST.
-The response is not cacheable. The encrypted password copy is then erased from
-the application database. A short-lived claim capability in the file is hashed
-server-side. The Wi-Fi portal configures network access; the HTTPS claim consumes
-account pairing separately. The same capability can retry a lost claim response
-until first telemetry or expiry. It cannot transfer ownership. This is capability
-claiming, not silicon identity attestation. After the first telemetry, the claim
-hash is erased. Firmware preserves claimed state across normal restarts.
+The setup HTTP endpoint currently returns 503 after the authenticated owner
+check. It does not decrypt, release, or mark setup material revealed: no trusted
+device-delivery channel has been implemented. Registration and non-secret
+metadata remain available, while secure onboarding is blocked. A short-lived
+claim capability is stored as a hash; the claim endpoint permits a retry until
+first telemetry or expiry and does not transfer ownership. This is capability
+claiming, not silicon identity attestation. The checked-in firmware does not
+implement the claim, TLS, or setup portal flow.
 
 Revocation disables ingestion/control in PostgreSQL first, deletes the broker
 credential, disconnects every known client using that username, detaches/removes

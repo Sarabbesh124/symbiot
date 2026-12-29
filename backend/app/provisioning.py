@@ -137,19 +137,10 @@ class Provisioning:
         return await self.store.device(device_id, owner)
 
     async def setup(self, device_id, owner):
-        async with self.lock:
-            device = await self.store.owned(device_id, owner)
-            row = await self.store.one(select(credentials).where(credentials.c.device_id == device_id, credentials.c.version == device["version"], credentials.c.state == "active"))
-            if device["lifecycle"] != "waiting" or not row or row["revealed"] or not row["secret_cipher"]:
-                raise HTTPException(409, "Setup was already downloaded. Rotate credentials to start again.")
-            if row["claim_expires"] < int(time.time()):
-                raise HTTPException(409, "Setup expired. Rotate credentials to create a new setup file.")
-            value = self.vault.open(row["secret_cipher"])
-            result = {"device_id": device_id, "mqtt_host": self.settings.mqtt_host, "mqtt_port": 8883, "mqtt_username": row["username"],
-                "mqtt_password": value["password"], "claim_token": value["claim_token"], "api_url": self.settings.public_api_url,
-                "broker_ca": self.ca(self.settings.broker_root_ca_file), "api_ca": self.ca(self.settings.api_root_ca_file)}
-            await self.store.execute(update(credentials).where(credentials.c.username == row["username"]).values(revealed=True, secret_cipher=None))
-            return result
+        await self.store.owned(device_id, owner)
+        # No device-delivery channel exists. Never decrypt or consume setup
+        # material in an HTTP response, including for authenticated owners.
+        raise HTTPException(503, "Device setup is unavailable: no trusted device-delivery channel is configured")
 
     async def claim(self, device_id, token):
         async with self.lock:

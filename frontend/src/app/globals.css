@@ -447,3 +447,25 @@ button.btn-danger:hover:enabled {
   color: var(--text-muted);
   text-align: center;
 }
+
+.gridmend { margin: 24px 0; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; }
+.gridmend-heading, .dashboard-section { padding: 22px; }
+.gridmend-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; background: #edf5f4; }
+.gridmend-heading h2 { margin: 4px 0; font-size: 1.5rem; }
+.gridmend-heading p, .section-heading p { margin: 4px 0 0; }
+.eyebrow, .port-number, .data-label, .demo-label { font-size: .72rem; font-weight: 700; letter-spacing: .06em; color: var(--accent); }
+.dashboard-section { border-top: 1px solid var(--border); }
+.section-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.section-heading h3 { margin: 0; font-size: 1.05rem; }
+.demo-label { color: #80561b; background: #fff4dd; padding: 4px 8px; border-radius: 4px; white-space: nowrap; }
+.data-label { padding: 4px 8px; background: #e7f4f1; border-radius: 4px; }
+.port-grid, .device-readings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
+.port-card, .device-reading { border: 1px solid var(--border); border-radius: 8px; padding: 16px; background: var(--surface-muted); }
+.port-card h4 { margin: 12px 0 4px; }
+.port-reading { font-size: 1.6rem; font-weight: 700; }
+.port-status, .reading-list { margin: 12px 0 0; }
+.port-status div, .reading-list div { display: flex; justify-content: space-between; gap: 12px; padding-top: 6px; font-size: .88rem; }
+.port-status dt, .reading-list dt { color: var(--text-muted); }
+.port-status dd, .reading-list dd { margin: 0; text-align: right; font-weight: 600; overflow-wrap: anywhere; }
+.workflow-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 0; border-top: 1px solid var(--border); }
+.workflow-row p { margin: 4px 0 0; }

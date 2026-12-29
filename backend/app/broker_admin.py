@@ -48,7 +48,7 @@ class HiveMQAdmin:
         refs["role"] = str(role["roleInfo"]["id"])
         await journal(refs)
         for kind, name in zip(("telemetry", "cmd", "status"), refs["permission_names"]):
-            permission = {"name": name, "description": "SYMBIOT exact device topic", "topic": f"symbiot/{device_id}/{kind}",
+            permission = {"name": name, "description": "SYMBIOT exact device topic", "topic": f"{self.settings.mqtt_topic_prefix}/{device_id}/{kind}",
                 "publishAllowed": kind != "cmd", "subscribeAllowed": kind == "cmd", "qos0Allowed": kind != "cmd", "qos1Allowed": True,
                 "qos2Allowed": False, "retainedMsgsAllowed": kind == "status", "sharedSubAllowed": False, "sharedGroup": ""}
             result = await self.request("POST", "/mqtt/permissions", json={"permission": permission})
