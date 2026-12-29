@@ -24,3 +24,5 @@ firmware/esp32/secrets.h
 *.pem
 *.key
 *-setup.json
+
+backend/.venv311/

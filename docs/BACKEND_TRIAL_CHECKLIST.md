@@ -24,7 +24,7 @@ project integration contract and supported value types.
 - [ ] Both users can sign in at the same public website URL.
 - [ ] Select the actual board's build profile. Integrate its project using `project.h` or implement the protocol in its existing firmware.
 - [ ] Compile the revised firmware for this exact board; verify pin setup and outage behavior belong to the actual project.
-- [ ] Register the project, download its private setup file, configure its local Wi-Fi portal and confirm account claim and broker connection.
+- [ ] **Blocked:** verify secure setup delivery, device claim, and broker connection after a trusted device-delivery channel and compatible firmware are implemented.
 
 ## Cross-network acceptance
 

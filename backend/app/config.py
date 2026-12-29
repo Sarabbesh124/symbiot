@@ -73,6 +73,17 @@ class Settings(BaseSettings):
             raise ValueError("Backend MQTT credentials are required when TLS broker mode is enabled")
         if bool(self.mqtt_username) != bool(self.mqtt_password.get_secret_value()):
             raise ValueError("Provide both MQTT username and password or leave both empty")
+        if self.open_test_mode and (self.environment != "development" or self.bind_host not in {None, "127.0.0.1", "localhost"} or self.https_only):
+            raise ValueError("Open test mode requires a local development listener")
+        if self.mqtt_host.rstrip(".").lower() == "broker.hivemq.com" and not self.open_test_mode:
+            raise ValueError("The public test broker requires local open test mode")
+        if self.environment == "production" and not self.mqtt_use_tls:
+            raise ValueError("Production MQTT requires TLS")
+        if not self.mqtt_use_tls:
+            if not self.open_test_mode or self.environment != "development":
+                raise ValueError("Plaintext MQTT is only available in local open test mode")
+            if self.mqtt_username or self.mqtt_password.get_secret_value():
+                raise ValueError("Do not send broker credentials over plaintext MQTT")
         if self.storage_mode == "cloud" and (
             not self.cloud_database_url
             or not self.cloud_database_url.get_secret_value().startswith("postgresql+psycopg://")

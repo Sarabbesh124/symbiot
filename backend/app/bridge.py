@@ -78,7 +78,15 @@ class Bridge:
                 except ValueError:
                     return
                 if isinstance(decoded_preview, dict) and "capabilities" in decoded_preview:
-                    board = str(decoded_preview.get("capabilities", {}).get("board") or "esp32")[:32]
+                    if decoded_preview.get("ts") in (None, 0):
+                        decoded_preview["ts"] = int(time.time())
+                    try:
+                        preview = Manifest.model_validate(decoded_preview)
+                    except ValidationError:
+                        return
+                    if preview.device_id != device_id or preview.ts > time.time() + 5 or preview.ts < time.time() - 300:
+                        return
+                    board = preview.capabilities.board[:32]
                     device = await self.storage.auto_register_device(device_id, TEST_OWNER_ID, device_id, board)
                     auto_registered = bool(device)
             elif kind == "status" and payload.decode("utf-8", errors="ignore") == "online":
@@ -169,6 +177,8 @@ class Bridge:
             delay = min(delay * 2, 30)
 
     async def command(self, device_id: str, command: Command, owner: str):
+        if self.settings.open_test_mode:
+            raise HTTPException(403, "Commands are unavailable in open test mode")
         device = await self.storage.access(device_id, owner, control=True)
         if device["lifecycle"] != "active" or command.target not in device["targets"]:
             raise HTTPException(409, "Device is not active or target is unavailable")

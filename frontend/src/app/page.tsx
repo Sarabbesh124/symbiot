@@ -9,6 +9,7 @@ import {
 } from "react";
 import Link from "next/link";
 import GridMendDashboard from "./gridmend-dashboard";
+import { isOlderPacket, readingFreshness, reconcileCommands, reconcileDevice, reconcileDevices, type ChangeLog } from "./telemetry";
 
 type Value = boolean | number | string;
 type Channel = {
@@ -38,6 +39,7 @@ type Device = {
   last_seen: number | null;
   capabilities: Capabilities | null;
   telemetry: Packet | null;
+  access_role?: "owner" | "viewer" | "controller";
 };
 type Command = { id: string; target: string; state: Value; status: string };
 type Detail = { device: Device; commands: Command[] };
@@ -58,6 +60,7 @@ type LiveEvent = {
     | Command
     | string;
   mqtt_connected?: boolean;
+  command?: { id: string; status: string };
 };
 
 const api = (
@@ -161,6 +164,8 @@ function OutputControl({
 export default function Home() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [deviceError, setDeviceError] = useState("");
+  const [detailError, setDetailError] = useState("");
+  const [now, setNow] = useState<number | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [connection, setConnection] = useState("Connecting");
   const [error, setError] = useState("");
@@ -176,6 +181,17 @@ export default function Home() {
   const csrfRef = useRef("");
   const busyRef = useRef(false);
   const selectedRef = useRef<string | null>(null);
+  const eventRevision = useRef(0);
+  const changesRef = useRef<ChangeLog>({});
+  const snapshotRef = useRef<Snapshot | null>(null);
+
+  useEffect(() => { snapshotRef.current = snapshot; }, [snapshot]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 10000);
+    const initial = setTimeout(() => setNow(Date.now()), 0);
+    return () => { clearTimeout(initial); clearInterval(timer); };
+  }, []);
 
   const request = useCallback(
     async (path: string, options: RequestInit = {}) => {
@@ -186,7 +202,7 @@ export default function Home() {
         ...options,
         headers,
         credentials: "include",
-        signal: options.signal ?? AbortSignal.timeout(20000),
+        signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000),
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -216,9 +232,10 @@ export default function Home() {
   const refresh = useCallback(
     async (signal?: AbortSignal) => {
       try {
+        const revision = eventRevision.current;
         const value: Snapshot = await request("/api/devices", { signal });
         if (!signal?.aborted) {
-          setSnapshot(value);
+          setSnapshot((previous) => ({ ...value, devices: reconcileDevices(value.devices, previous?.devices ?? [], changesRef.current, revision) }));
           setDeviceError("");
         }
       } catch (cause) {
@@ -235,10 +252,14 @@ export default function Home() {
   const openDevice = useCallback(
     async (deviceId: string) => {
       selectedRef.current = deviceId;
+      setDetail(null);
+      setDetailError("");
       setConfirmDelete(false);
+      const revision = eventRevision.current;
       const value: Detail = await request(`/api/devices/${deviceId}`);
       if (selectedRef.current === deviceId) {
-        setDetail(value);
+        const current = snapshotRef.current?.devices.find((device) => device.id === deviceId);
+        setDetail({ ...value, device: reconcileDevice(value.device, current, changesRef.current[deviceId], revision), commands: reconcileCommands(value.commands, [], changesRef.current[deviceId], revision) });
       }
     },
     [request],
@@ -292,7 +313,24 @@ export default function Home() {
           );
           return;
         }
+        if (event.device_id && ["access_removed", "telemetry", "capabilities", "status", "command"].includes(event.type)) {
+          const changes = changesRef.current[event.device_id] ??= { status: 0, removed: 0, commands: {} };
+          const revision = ++eventRevision.current;
+          if (event.type === "telemetry") {
+            const packet = event.payload as Packet;
+            if (!changes.telemetry || packet.ts >= changes.telemetry.packet.ts) changes.telemetry = { revision, packet };
+          }
+          if (event.type === "capabilities") {
+            const packet = event.payload as { ts: number; capabilities: Capabilities };
+            changes.manifest = { revision, packet };
+            changes.telemetry = undefined;
+          }
+          if (event.type === "status" && event.payload === "offline") changes.status = revision;
+          if (event.type === "access_removed") changes.removed = revision;
+          if (event.type === "command" && event.payload && typeof event.payload === "object" && "id" in event.payload) changes.commands[event.payload.id] = { revision, value: event.payload };
+        }
         if (event.type === "access_removed") {
+          setSnapshot((previous) => previous ? { ...previous, devices: previous.devices.filter((item) => item.id !== event.device_id) } : previous);
           if (selectedRef.current === event.device_id) {
             selectedRef.current = null;
             setDetail(null);
@@ -309,11 +347,11 @@ export default function Home() {
           if (device.id !== event.device_id) return device;
           if (event.type === "telemetry") {
             const packet = event.payload as Packet;
+            if (isOlderPacket(packet.ts, device.last_seen)) return device;
             return {
               ...device,
               telemetry: packet,
               last_seen: packet.ts,
-              status: "online",
               lifecycle: "active",
             };
           }
@@ -327,12 +365,11 @@ export default function Home() {
               capabilities: packet.capabilities,
               telemetry: null,
               last_seen: packet.ts,
-              status: "online",
               lifecycle: "active",
             };
           }
           if (event.type === "status" && typeof event.payload === "string") {
-            return { ...device, status: event.payload };
+            return event.payload === "offline" ? { ...device, status: "offline" } : device;
           }
           return device;
         }
@@ -355,8 +392,19 @@ export default function Home() {
               ].slice(0, 50),
             };
           }
+          if (event.command) {
+            const acknowledgment = event.command;
+            const command = previous.commands.find((item) => item.id === acknowledgment.id);
+            if (command && event.device_id) {
+              const updated = { ...command, status: acknowledgment.status };
+              const changes = changesRef.current[event.device_id];
+              changes.commands[command.id] = { revision: eventRevision.current, value: updated };
+              return { ...previous, device: updateDevice(previous.device), commands: previous.commands.map((item) => item.id === updated.id ? updated : item) };
+            }
+          }
           return { ...previous, device: updateDevice(previous.device) };
         });
+        if (event.type === "status") void sync();
       };
 
       socket.onclose = () => {
@@ -391,14 +439,20 @@ export default function Home() {
       if (pending) return;
       pending = true;
       try {
+        const revision = eventRevision.current;
         const value: Detail = await request(`/api/devices/${id}`, {
           signal: abort.signal,
         });
         if (!abort.signal.aborted && selectedRef.current === id) {
-          setDetail(value);
+          setDetail((previous) => previous?.device.id === id ? {
+            ...value,
+            device: reconcileDevice(value.device, previous.device, changesRef.current[id], revision),
+            commands: reconcileCommands(value.commands, previous.commands, changesRef.current[id], revision),
+          } : previous);
+          setDetailError("");
         }
-      } catch {
-        // Ignore transient background poll errors; live WS and manual refresh report failures.
+      } catch (cause) {
+        if (!abort.signal.aborted && selectedRef.current === id) setDetailError(`Could not refresh selected device: ${cause instanceof Error ? cause.message : String(cause)}. Showing last available data.`);
       } finally {
         pending = false;
       }
@@ -432,8 +486,8 @@ export default function Home() {
       detail.device.status)
     : "unknown";
   const controlsDisabled =
-    busy || !snapshot?.mqtt_connected || selectedStatus !== "online";
-  const topicPrefix = snapshot?.mqtt_topic_prefix || "symbiot";
+    busy || !!deviceError || !!detailError || snapshot?.open_test_mode !== false || detail?.device.access_role === "viewer" || connection !== "Live" || !snapshot?.mqtt_connected || selectedStatus !== "online";
+  const topicPrefix = snapshot?.mqtt_topic_prefix;
 
   return (
     <main className="workspace">
@@ -469,7 +523,7 @@ export default function Home() {
                 : "pill pill-offline"
             }
           >
-            MQTT: {snapshot?.mqtt_connected ? "Connected" : "Connecting"}
+            MQTT: {snapshot ? (snapshot.mqtt_connected ? "Connected" : "Disconnected") : "Unknown"}
           </span>
         </div>
       </header>
@@ -477,9 +531,8 @@ export default function Home() {
       <div className="hero-intro">
         <h1>ESP Cloud Workspace</h1>
         <p>
-          Connect your ESP32 to the cloud MQTT broker below. Boards appear
-          automatically when they come online, or you can pre-register a Device
-          ID.
+          Monitor accessible devices and the channels they actually report.
+          Automatic registration is available only in local open test mode.
         </p>
       </div>
 
@@ -494,31 +547,30 @@ export default function Home() {
         </p>
       )}
 
-      {(snapshot || !deviceError) && <GridMendDashboard devices={snapshot?.devices ?? null} />}
+      {(snapshot || !deviceError) && <GridMendDashboard devices={snapshot?.devices ?? null} selectedDevice={detail?.device ?? null} commands={detail?.commands ?? []} now={now} dataWarning={[deviceError && "Device list refresh failed; displayed data may be cached.", detailError, connection !== "Live" && `Live stream: ${connection}. Displayed data may be cached.`].filter(Boolean).join(" ")} />}
 
       <section className="card">
         <div className="card-head">
           <div>
-            <h2>Cloud MQTT Connection</h2>
+            <h2>Backend MQTT Connection</h2>
             <p className="muted">
-              Enter your Wi-Fi and MQTT settings on the{" "}
-              <Link href="/esp32/">ESP32 Code &amp; Comms</Link> page to generate
-              and copy a ready-to-flash <code>esp32.ino</code> sketch.
+              Connection settings are managed by the backend. See{" "}
+              <Link href="/esp32/">ESP32 Code &amp; Comms</Link> for the bundled firmware&apos;s limitations.
             </p>
           </div>
         </div>
         <div className="mqtt-meta">
           <div className="meta-box">
             <span className="meta-label">Broker Host</span>
-            <code>{snapshot?.mqtt_host || "broker.hivemq.com"}</code>
+            <code>{snapshot?.mqtt_host || "Not reported"}</code>
           </div>
           <div className="meta-box">
             <span className="meta-label">TCP Port</span>
-            <code>{snapshot?.mqtt_port ?? 1883}</code>
+            <code>{snapshot?.mqtt_port ?? "Not reported"}</code>
           </div>
           <div className="meta-box">
             <span className="meta-label">Topic Prefix</span>
-            <code>{topicPrefix}</code>
+            <code>{topicPrefix || "Not reported"}</code>
           </div>
         </div>
       </section>
@@ -528,8 +580,7 @@ export default function Home() {
           <div>
             <h2>Add ESP Device (Optional)</h2>
             <p className="muted">
-              Devices auto-register when powered on, or pre-add one by Device
-              ID.
+              {snapshot?.open_test_mode ? "In local open test mode, devices can also register automatically when they publish." : "Normal provisioning requires compatible firmware that can claim its setup and connect using TLS."}
             </p>
           </div>
         </div>
@@ -550,7 +601,7 @@ export default function Home() {
               setCustomId("");
               await refresh();
               await openDevice(device.id);
-              setNotice(`Device ${device.id} ready for MQTT connection.`);
+              setNotice(`Device ${device.id} registered; connection and claim status depend on its firmware.`);
             });
           }}
         >
@@ -564,7 +615,7 @@ export default function Home() {
               onChange={(event) => setName(event.target.value)}
             />
           </label>
-          <label className="field">
+          {snapshot?.open_test_mode && <label className="field">
             Device ID (optional)
             <input
               maxLength={64}
@@ -573,7 +624,7 @@ export default function Home() {
               value={customId}
               onChange={(event) => setCustomId(event.target.value)}
             />
-          </label>
+          </label>}
           <label className="field">
             Board
             <input
@@ -620,9 +671,7 @@ export default function Home() {
           <p className="muted">Loading devices…</p>
         ) : !snapshot ? null : snapshot.devices.length === 0 ? (
           <p className="muted">
-            No ESP devices connected yet. Flash{" "}
-            <code>firmware/esp32/esp32.ino</code> with prefix{" "}
-            <code>{topicPrefix}</code> and power on your board.
+            No accessible devices reported yet. Check the backend connection and device setup.
           </p>
         ) : (
           <div className="projects-grid">
@@ -663,6 +712,8 @@ export default function Home() {
 
       {detail && (
         <section className="card" aria-labelledby="device-title">
+          {detailError && <p className="banner banner-error" role="status">{detailError}</p>}
+          <p className="muted">{readingFreshness(detail.device.telemetry?.ts, now)}. Output values are device reports, not physical feedback.</p>
           <div className="card-head">
             <div>
               <div className="actions">
@@ -734,15 +785,15 @@ export default function Home() {
           <div className="mqtt-meta">
             <div className="meta-box">
               <span className="meta-label">Telemetry Topic</span>
-              <code>{`${topicPrefix}/${detail.device.id}/telemetry`}</code>
+              <code>{topicPrefix ? `${topicPrefix}/${detail.device.id}/telemetry` : "Not reported"}</code>
             </div>
             <div className="meta-box">
               <span className="meta-label">Command Topic</span>
-              <code>{`${topicPrefix}/${detail.device.id}/cmd`}</code>
+              <code>{topicPrefix ? `${topicPrefix}/${detail.device.id}/cmd` : "Not reported"}</code>
             </div>
             <div className="meta-box">
               <span className="meta-label">Status Topic</span>
-              <code>{`${topicPrefix}/${detail.device.id}/status`}</code>
+              <code>{topicPrefix ? `${topicPrefix}/${detail.device.id}/status` : "Not reported"}</code>
             </div>
           </div>
 
@@ -783,6 +834,7 @@ export default function Home() {
                           {formatValue(current, channel.unit)}
                         </div>
                         {channel.direction === "output" && (
+                          snapshot?.open_test_mode !== false ? <p className="muted">Commands are unavailable in open test mode.</p> :
                           <OutputControl
                             key={`${detail.device.id}:${key}`}
                             channel={channel}
@@ -846,7 +898,7 @@ export default function Home() {
       )}
 
       <footer className="footer-note">
-        SYMBIOT · Cloud MQTT Open Test Workspace ({snapshot?.mqtt_host || "broker.hivemq.com"}:{snapshot?.mqtt_port ?? 1883})
+        SYMBIOT · {snapshot?.open_test_mode ? "Open Test Workspace" : "Device Workspace"}
       </footer>
     </main>
   );

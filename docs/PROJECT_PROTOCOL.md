@@ -8,9 +8,14 @@ TLS libraries. No claim is made that every board has been compiled or tested.
 
 ## Shared access over the internet
 
-The board owner registers a project, installs compatible firmware, and gives the
-board its private setup file. It connects outward to a reachable HTTPS API and
-MQTT broker. Other users sign in at the same public website URL. The owner grants
+Secure device onboarding is currently blocked: the setup HTTP endpoint returns
+503 without releasing credentials because no trusted device-delivery channel is
+implemented. Registration and non-secret metadata remain available. The
+checked-in firmware also lacks the claim and TLS flow described below.
+
+The intended integration requires compatible firmware and a trusted delivery
+channel before the board connects outward to a reachable HTTPS API and MQTT
+broker. Other users sign in at the same public website URL. The owner grants
 their account ID a `viewer` or `controller` role. A controller can read data and
 send declared commands. Only the owner can manage credentials, delete the project
 or grant access. Access can be removed without sharing an account password.
@@ -105,6 +110,6 @@ physical validation. The latest adapter changes have not been hardware-tested.
 - `/ws`: delivers authorized live events; access is checked before delivery.
 
 All browser writes require the existing session, allowed Origin and CSRF token.
-Setup files and broker credentials stay private. Share account IDs rather than
-passwords. The owner can provision a remote board by sending its setup file to
-its trusted operator, who enters their own Wi-Fi credentials locally.
+Share account IDs rather than passwords. The setup HTTP endpoint does not
+release device credentials; secure onboarding requires a trusted delivery
+channel that has not yet been implemented.
