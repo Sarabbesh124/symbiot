@@ -1,0 +1,2 @@
+# Optional local advisory solver; separate from the backend runtime.
+PuLP==3.3.0

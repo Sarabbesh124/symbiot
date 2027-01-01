@@ -94,10 +94,10 @@ export default function Esp32Page() {
   const prefix = snapshot?.mqtt_topic_prefix;
 
   return (
-    <main className="workspace">
+    <main className="workspace comms-workspace">
       <header className="topbar">
         <div className="brand">
-          <Link href="/" className="wordmark">symbiot.</Link>
+          <Link href="/" className="wordmark">Grid<span>Mend</span></Link>
           <nav className="nav-links" aria-label="Primary">
             <Link href="/" className="nav-link">Workspace</Link>
             <Link href="/esp32/" className="nav-link nav-link-active">ESP32 Code &amp; Comms</Link>
@@ -109,18 +109,18 @@ export default function Esp32Page() {
         </div>
       </header>
       <div className="hero-intro">
-        <h1>ESP32 connection &amp; live comms</h1>
+        <h1>Device communications</h1>
         <p>Inspect accessible devices and the events received by the backend.</p>
       </div>
       {error && <p className="banner banner-error" role="alert">Could not refresh devices: {error}. {snapshot && "Previously loaded connection details may be out of date."}</p>}
       {connection !== "Live" && <p className="banner" role="status">Stream: {connection}. Displayed events and connection details may be out of date.</p>}
-      <section className="card">
+      <section className="card comms-firmware">
         <h2>Current firmware</h2>
-        <p>The bundled sketch reports Wi-Fi signal and uptime. It does not declare appliance ports or physical relay feedback.</p>
+        <p>Available readings depend on the firmware and capabilities reported by each device. Relay output reports do not confirm physical relay position.</p>
         <p>It uses a static device ID and plaintext MQTT; it does not implement the backend&apos;s claim flow or TLS. It is suitable only for the local open test configuration, not the authenticated production provisioning flow.</p>
         <p>The old sketch generator accepted and embedded credentials in browser-generated code, so it is unavailable. Keep credentials out of browser code and source control. Configure the backend privately and use compatible firmware for secure provisioning.</p>
       </section>
-      <section className="card">
+      <section className="card comms-connections">
         <div className="card-head"><div><h2>Connection and topics</h2><p className="muted">Values come from the backend. Select an accessible device to view its topic names.</p></div></div>
         <label className="field">Device
           <select value={selected?.id ?? ""} onChange={(event) => setSelectedId(event.target.value)}>
@@ -134,7 +134,7 @@ export default function Esp32Page() {
           {([ ["Telemetry", "telemetry"], ["Commands", "cmd"], ["Status", "status"] ] as const).map(([label, suffix]) => <div className="meta-box" key={suffix}><span className="meta-label">{label}</span><code>{prefix && selected ? `${prefix}/${selected.id}/${suffix}` : "Select a device; topic prefix must be reported"}</code></div>)}
         </div>
       </section>
-      <section className="card">
+      <section className="card comms-events">
         <div className="card-head"><div><h2>Live events</h2><p className="muted">Last 30 authorized device events received in this browser session. They are not a complete history.</p></div><button className="btn-secondary" type="button" onClick={() => setLogs([])} disabled={!logs.length}>Clear events</button></div>
         {logs.length ? <ul className="log-list">{logs.map((entry) => <li className="log-entry" key={entry.id}><div className="log-meta"><span><strong>{entry.kind}</strong> · <code>{entry.deviceId}</code></span><span className="muted">{entry.at}</span></div><code>{entry.payload}</code></li>)}</ul> : <p className="muted">No events received in this session.</p>}
       </section>

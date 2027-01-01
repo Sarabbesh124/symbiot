@@ -12,6 +12,10 @@ Arduino adapter targets ESP32 and exposes project hooks; other ESP families
 need compatible adapters and board-specific verification. This is not a claim
 that every unmodified ESP project can connect automatically.
 
+The [scheduling API and external solver contract](docs/SCHEDULING_API.md)
+describe advisory appliance planning, forecasts, and projected alerts. Plans do
+not operate devices or represent measured telemetry.
+
 **Implementation is not a completed cloud deployment.** No provider accounts,
 cluster, production database, custom domains, or hardware have been configured.
 See [verification](docs/VERIFICATION.md), [deployment](docs/DEPLOYMENT.md), [architecture](docs/ARCHITECTURE.md), and

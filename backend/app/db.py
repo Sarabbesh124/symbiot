@@ -1,5 +1,5 @@
 """Persistent schema. Evolve with Alembic revisions, not startup DDL."""
-from sqlalchemy import JSON, Boolean, Column, ForeignKey, Integer, MetaData, String, Table, Text, UniqueConstraint, Index
+from sqlalchemy import JSON, BigInteger, Boolean, Column, Float, ForeignKey, Integer, MetaData, String, Table, Text, UniqueConstraint, Index
 
 metadata = MetaData()
 users = Table("users", metadata,
@@ -43,3 +43,27 @@ events = Table("events", metadata,
 Index("ix_devices_owner_created", devices.c.owner, devices.c.created_at)
 Index("ix_commands_device_created", commands.c.device_id, commands.c.created_at)
 Index("ix_events_owner_device_id", events.c.owner, events.c.device_id, events.c.id)
+
+# Scheduling is owner-scoped planning data, independent of device telemetry.
+scheduling_settings = Table("scheduling_settings", metadata,
+    Column("owner", String(128), primary_key=True), Column("power_limit_w", Float, nullable=False),
+    Column("currency", String(3), nullable=False), Column("tariffs", JSON, nullable=False),
+    Column("solar", JSON, nullable=False), Column("updated_at", BigInteger, nullable=False))
+appliances = Table("scheduling_appliances", metadata,
+    Column("id", String(36), primary_key=True), Column("owner", String(128), nullable=False, index=True),
+    Column("name", String(80), nullable=False), Column("rated_power_w", Float, nullable=False),
+    Column("priority", Integer, nullable=False), Column("duration_s", Integer, nullable=False),
+    Column("deadline_ts", BigInteger, nullable=False), Column("interruptible", Boolean, nullable=False))
+jobs = Table("scheduling_jobs", metadata,
+    Column("id", String(36), primary_key=True), Column("owner", String(128), nullable=False, index=True),
+    Column("appliance_id", String(36), ForeignKey("scheduling_appliances.id"), nullable=False),
+    Column("name", String(80), nullable=False), Column("rated_power_w", Float, nullable=False),
+    Column("priority", Integer, nullable=False), Column("duration_s", Integer, nullable=False),
+    Column("earliest_start_ts", BigInteger, nullable=False), Column("deadline_ts", BigInteger, nullable=False),
+    Column("interruptible", Boolean, nullable=False), Column("status", String(16), nullable=False),
+    Column("created_at", BigInteger, nullable=False), Column("updated_at", BigInteger, nullable=False))
+schedules = Table("scheduling_schedules", metadata,
+    Column("id", String(36), primary_key=True), Column("owner", String(128), nullable=False, index=True),
+    Column("created_at", Float, nullable=False), Column("input_revision", String(64), nullable=False),
+    Column("source", String(16), nullable=False), Column("entries", JSON, nullable=False),
+    Column("input_snapshot", JSON, nullable=False), Column("alerts", JSON, nullable=False))
