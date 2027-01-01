@@ -8,7 +8,9 @@ import {
   type FormEvent,
 } from "react";
 import Link from "next/link";
+import { Activity, AlertTriangle, CalendarClock, CircuitBoard, LayoutDashboard, LineChart, PlugZap, Radio, Bell } from "lucide-react";
 import GridMendDashboard from "./gridmend-dashboard";
+import SchedulingDashboard from "./scheduling-dashboard";
 import { isOlderPacket, readingFreshness, reconcileCommands, reconcileDevice, reconcileDevices, type ChangeLog } from "./telemetry";
 
 type Value = boolean | number | string;
@@ -162,11 +164,13 @@ function OutputControl({
 }
 
 export default function Home() {
+  const [activeSection, setActiveSection] = useState("overview");
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [deviceError, setDeviceError] = useState("");
   const [detailError, setDetailError] = useState("");
   const [now, setNow] = useState<number | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [planCost, setPlanCost] = useState<{ value: string; context: string } | null>(null);
   const [connection, setConnection] = useState("Connecting");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -184,6 +188,13 @@ export default function Home() {
   const eventRevision = useRef(0);
   const changesRef = useRef<ChangeLog>({});
   const snapshotRef = useRef<Snapshot | null>(null);
+
+  useEffect(() => {
+    const syncHash = () => setActiveSection(window.location.hash.slice(1) || "overview");
+    syncHash();
+    window.addEventListener("hashchange", syncHash);
+    return () => window.removeEventListener("hashchange", syncHash);
+  }, []);
 
   useEffect(() => { snapshotRef.current = snapshot; }, [snapshot]);
 
@@ -206,10 +217,13 @@ export default function Home() {
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
+        const validation = Array.isArray(body.detail)
+          ? body.detail.map((issue: unknown) => issue && typeof issue === "object" && "msg" in issue && typeof issue.msg === "string" ? issue.msg : "Invalid value").join("; ")
+          : "";
         throw new Error(
           typeof body.detail === "string"
             ? body.detail
-            : `Request failed (${response.status})`,
+            : validation || `Request failed (${response.status})`,
         );
       }
       return body;
@@ -490,21 +504,30 @@ export default function Home() {
   const topicPrefix = snapshot?.mqtt_topic_prefix;
 
   return (
-    <main className="workspace">
-      <header className="topbar">
+    <main className="workspace dashboard-workspace">
+      <aside className="topbar" aria-label="Workspace navigation">
         <div className="brand">
           <Link href="/" className="wordmark">
-            symbiot.
+            Grid<span>Mend</span><small>ENERGY WORKSPACE</small>
           </Link>
           <nav className="nav-links" aria-label="Primary">
-            <Link href="/" className="nav-link nav-link-active">
-              Workspace
-            </Link>
+            <a href="#overview" className="nav-link" aria-current={activeSection === "overview" ? "location" : undefined}><LayoutDashboard aria-hidden="true" />Overview</a>
+            <a href="#ports" className="nav-link" aria-current={activeSection === "ports" ? "location" : undefined}><PlugZap aria-hidden="true" />Ports</a>
+            <a href="#faults" className="nav-link" aria-current={activeSection === "faults" ? "location" : undefined}><AlertTriangle aria-hidden="true" />Reported faults</a>
+            {session?.user && <a href="#schedule-title" className="nav-link" aria-current={activeSection === "schedule-title" ? "location" : undefined}><CalendarClock aria-hidden="true" />Scheduling</a>}
+            {session?.user && <a href="#analytics" className="nav-link" aria-current={activeSection === "analytics" ? "location" : undefined}><LineChart aria-hidden="true" />Analytics</a>}
+            {session?.user && <a href="#projected-alerts" className="nav-link" aria-current={activeSection === "projected-alerts" ? "location" : undefined}><Bell aria-hidden="true" />Alerts</a>}
+            <a href="#connected-devices" className="nav-link" aria-current={activeSection === "connected-devices" ? "location" : undefined}><Radio aria-hidden="true" />Devices</a>
             <Link href="/esp32/" className="nav-link">
-              ESP32 Code &amp; Comms
+              <CircuitBoard aria-hidden="true" />ESP32
             </Link>
           </nav>
         </div>
+        <div className="nav-footnote">SYMBIOT / GRIDMEND V2</div>
+      </aside>
+      <div className="workspace-body">
+      <header className="workspace-status" aria-label="Connection status">
+        <span className="status-caption">OPERATIONS <span aria-hidden="true">/</span> WORKSPACE</span>
         <div className="status-strip">
           {session?.user ? <span className="pill">{session.user.name}</span> : session?.login_available ? <a className="nav-link" href={`${api}/auth/login`}>Sign in</a> : session ? <span className="pill">Sign-in unavailable</span> : null}
           <span
@@ -529,16 +552,13 @@ export default function Home() {
       </header>
 
       <div className="hero-intro">
-        <h1>ESP Cloud Workspace</h1>
-        <p>
-          Monitor accessible devices and the channels they actually report.
-          Automatic registration is available only in local open test mode.
-        </p>
+        <h1>Energy management <span>Live operations and planning</span></h1>
+        <p><Activity aria-hidden="true" /> Measured supply and appliance readings</p>
       </div>
 
       {error && (
         <p className="banner banner-error" role="alert">
-          {error}
+          {error === "Failed to fetch" ? "Could not connect to the backend. Check that it is running locally, then refresh the page." : error}
         </p>
       )}
       {notice && (
@@ -547,7 +567,9 @@ export default function Home() {
         </p>
       )}
 
-      {(snapshot || !deviceError) && <GridMendDashboard devices={snapshot?.devices ?? null} selectedDevice={detail?.device ?? null} commands={detail?.commands ?? []} now={now} dataWarning={[deviceError && "Device list refresh failed; displayed data may be cached.", detailError, connection !== "Live" && `Live stream: ${connection}. Displayed data may be cached.`].filter(Boolean).join(" ")} />}
+      <GridMendDashboard devices={snapshot?.devices ?? null} selectedDevice={detail?.device ?? null} commands={detail?.commands ?? []} now={now} planCost={session?.user ? planCost : null} planningAvailable={!!session?.user} dataWarning={[deviceError && "Device list refresh failed; displayed data may be cached. Check the backend and retry under Devices.", detailError, connection !== "Live" && `Live stream: ${connection}. Displayed data may be cached.`].filter(Boolean).join(" ")} />
+
+      {session?.user && <SchedulingDashboard request={request} onCostChange={setPlanCost} />}
 
       <section className="card">
         <div className="card-head">
@@ -619,7 +641,7 @@ export default function Home() {
             Device ID (optional)
             <input
               maxLength={64}
-              pattern="[A-Za-z0-9_-]+"
+              pattern={"[A-Za-z0-9_\\x2d]+"}
               placeholder="esp32-desk-1"
               value={customId}
               onChange={(event) => setCustomId(event.target.value)}
@@ -630,7 +652,7 @@ export default function Home() {
             <input
               required
               maxLength={32}
-              pattern="[A-Za-z0-9_. -]+"
+              pattern={"[A-Za-z0-9_. \\x2d]+"}
               value={board}
               onChange={(event) => setBoard(event.target.value)}
             />
@@ -639,7 +661,7 @@ export default function Home() {
         </form>
       </section>
 
-      <section className="card">
+      <section className="card" id="connected-devices">
         <div className="card-head">
           <div>
             <h2>Connected Devices</h2>
@@ -900,6 +922,7 @@ export default function Home() {
       <footer className="footer-note">
         SYMBIOT · {snapshot?.open_test_mode ? "Open Test Workspace" : "Device Workspace"}
       </footer>
+      </div>
     </main>
   );
 }

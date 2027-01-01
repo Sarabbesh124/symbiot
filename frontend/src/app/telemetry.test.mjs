@@ -1,6 +1,27 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isOlderPacket, readingFreshness, reconcileCommands, reconcileDevice, reconcileDevices } from "./telemetry.ts";
+import { formatChannelValue, formatNumericReading, isOlderPacket, readingFreshness, reconcileCommands, reconcileDevice, reconcileDevices } from "./telemetry.ts";
+
+test("device channel values distinguish missing, invalid and zero readings", () => {
+  const channel = { type: "number", unit: "V" };
+  assert.equal(formatChannelValue(channel, 0), "0 V");
+  assert.equal(formatChannelValue(channel, null), "Not reported");
+  assert.equal(formatChannelValue(channel, NaN), "Invalid reading");
+  assert.equal(formatChannelValue(channel, "0"), "Invalid reading");
+  assert.equal(formatChannelValue({ type: "boolean" }, false), "Off");
+  assert.equal(formatChannelValue({ type: "boolean" }, 0), "Invalid reading");
+});
+
+test("main supply readings distinguish zero, missing, invalid and undeclared values", () => {
+  const channel = { direction: "input", type: "number", unit: "V" };
+  assert.equal(formatNumericReading(channel, 0, "V"), "0 V");
+  assert.equal(formatNumericReading(channel, undefined, "V"), "Unavailable");
+  assert.equal(formatNumericReading(undefined, 0, "V"), "Not declared");
+  assert.equal(formatNumericReading(channel, NaN, "V"), "Invalid reading");
+  assert.equal(formatNumericReading(channel, "12", "V"), "Invalid reading");
+  assert.equal(formatNumericReading({ ...channel, unit: "mA" }, 12, "V"), "Invalid channel");
+  assert.equal(formatNumericReading({ ...channel, direction: "output" }, 12, "V"), "Invalid channel");
+});
 
 test("telemetry age is independent of connection and handles missing and future timestamps", () => {
   assert.equal(readingFreshness(null, 100_000), "No telemetry timestamp");

@@ -1,8 +1,8 @@
 #pragma once
 
 // 1. Set your Wi-Fi network credentials before flashing
-#define WIFI_SSID "YOUR_WIFI_NAME"
-#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+#define WIFI_SSID "Samsung M34"
+#define WIFI_PASSWORD "ragh1234"
 
 // 2. Public HiveMQ MQTT broker (plain TCP port 1883 for instant testing)
 #define MQTT_HOST "broker.hivemq.com"

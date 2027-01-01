@@ -22,6 +22,7 @@ from .models import Claim, Command, NewDevice, Member, TEST_OWNER_ID
 from .platform_store import PlatformStore
 from .provisioning import Provisioning
 from .limits import BodyLimit
+from .scheduling import scheduling_router
 
 
 def create_app(settings: Settings | None = None, admin=None):
@@ -54,6 +55,7 @@ def create_app(settings: Settings | None = None, admin=None):
     app.state.bridge, app.state.storage, app.state.hub = bridge, store, hub
     app.state.accounts, app.state.provisioning = accounts, provisioning
     accounts.install(app)
+    app.include_router(scheduling_router(store, accounts))
     if settings.https_only:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=list({"localhost", "127.0.0.1", urlsplit(settings.frontend_url).hostname, urlsplit(settings.public_api_url).hostname}))
     app.add_middleware(BodyLimit)

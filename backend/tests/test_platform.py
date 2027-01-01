@@ -78,7 +78,7 @@ class PlatformTests(unittest.TestCase):
             async with self.app.state.storage.engine.begin() as connection:
                 await connection.run_sync(metadata.create_all)
                 await connection.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)"))
-                await connection.execute(text("INSERT INTO alembic_version VALUES ('0002_project_capabilities')"))
+                await connection.execute(text("INSERT INTO alembic_version VALUES ('0003_scheduling')"))
             await self.app.state.storage.engine.dispose()
         asyncio.run(prepare())
         self.client = TestClient(self.app)
@@ -719,7 +719,7 @@ class OpenTestModeTests(unittest.TestCase):
             async with self.app.state.storage.engine.begin() as connection:
                 await connection.run_sync(metadata.create_all)
                 await connection.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)"))
-                await connection.execute(text("INSERT INTO alembic_version VALUES ('0002_project_capabilities')"))
+                await connection.execute(text("INSERT INTO alembic_version VALUES ('0003_scheduling')"))
             await self.app.state.storage.engine.dispose()
 
         asyncio.run(prepare())
@@ -815,6 +815,30 @@ class OpenTestModeTests(unittest.TestCase):
             self.call(bridge.handle, "symbiot-test123/esp32-device-1/status", b"offline", True)
             self.assertEqual(ws.receive_json()["payload"], "offline")
             self.assertEqual(self.client.get("/api/devices/esp32-device-1").json()["device"]["status"], "offline")
+
+    def test_main_supply_readings_can_be_zero_or_omitted_and_invalid_packets_are_rejected(self):
+        bridge = self.app.state.bridge
+        bridge.connected = True
+        topic = "symbiot-test123/main-device/telemetry"
+        channels = {
+            name: {"label": name, "direction": "input", "type": "number", "unit": unit}
+            for name, unit in (("main_voltage", "V"), ("main_current", "mA"), ("main_power", "W"))
+        }
+        manifest = {"device_id": "main-device", "ts": 0, "capabilities": {
+            "board": "ESP32", "firmware": "test", "channels": channels,
+        }}
+        self.call(bridge.handle, topic, json.dumps(manifest).encode())
+        packet = {"device_id": "main-device", "ts": 0, "data": {
+            "main_voltage": 12.0, "main_current": 0.0, "main_power": 0.0,
+        }}
+        self.call(bridge.handle, topic, json.dumps(packet).encode())
+        row = self.client.get("/api/devices/main-device").json()["device"]
+        self.assertEqual(row["telemetry"]["data"], packet["data"])
+        invalid = {**packet, "data": {"main_voltage": "invalid"}}
+        self.call(bridge.handle, topic, json.dumps(invalid).encode())
+        self.assertEqual(self.client.get("/api/devices/main-device").json()["device"]["telemetry"]["data"], packet["data"])
+        self.call(bridge.handle, topic, json.dumps({**packet, "data": {}}).encode())
+        self.assertEqual(self.client.get("/api/devices/main-device").json()["device"]["telemetry"]["data"], {})
 
     def test_invalid_manifest_does_not_auto_register(self):
         packet = {"device_id": "wrong-id", "ts": 0, "capabilities": {"board": "ESP32", "firmware": "test", "channels": {}}}

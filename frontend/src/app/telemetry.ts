@@ -1,6 +1,27 @@
 // A display threshold, independent of the backend's configurable connectivity TTL.
 export const READING_STALE_SECONDS = 60;
 
+export function formatChannelValue(channel: { type: string; unit?: string | null }, value: unknown): string {
+  if (value === undefined || value === null) return "Not reported";
+  if (channel.type === "boolean") return typeof value === "boolean" ? `${value ? "On" : "Off"}${channel.unit ? ` ${channel.unit}` : ""}` : "Invalid reading";
+  if (channel.type === "number" || channel.type === "integer") {
+    if (typeof value !== "number" || !Number.isFinite(value) || (channel.type === "integer" && !Number.isInteger(value))) return "Invalid reading";
+  } else if (typeof value !== "string") return "Invalid reading";
+  return `${value}${channel.unit ? ` ${channel.unit}` : ""}`;
+}
+
+export function formatNumericReading(
+  channel: { direction: string; type: string; unit?: string | null } | undefined,
+  value: unknown,
+  expectedUnit: string,
+): string {
+  if (!channel) return "Not declared";
+  if (channel.direction !== "input" || !["number", "integer"].includes(channel.type) || channel.unit !== expectedUnit) return "Invalid channel";
+  if (value === undefined || value === null) return "Unavailable";
+  if (typeof value !== "number" || !Number.isFinite(value) || (channel.type === "integer" && !Number.isInteger(value))) return "Invalid reading";
+  return `${value} ${expectedUnit}`;
+}
+
 export function readingFreshness(timestamp: number | null | undefined, nowMs: number | null): string {
   if (!timestamp || !Number.isFinite(timestamp) || timestamp <= 0) return "No telemetry timestamp";
   if (nowMs === null) return "Checking telemetry age";

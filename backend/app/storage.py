@@ -17,7 +17,7 @@ class Storage:
         else:
             async with self.engine.connect() as connection:
                 revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-                if revision != "0002_project_capabilities":
+                if revision != "0003_scheduling":
                     raise RuntimeError("Run alembic upgrade head before starting SYMBIOT")
 
     async def ready(self):
